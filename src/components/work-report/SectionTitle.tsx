@@ -55,7 +55,7 @@ export function GlassEdge() {
   )
 }
 
-export function SectionTitle({ no, badge, title, sub, right, compact }: {
+export function SectionTitle({ no, badge, title, sub, right, compact, narrowHidden }: {
   no?: ReactNode
   // 지정하면 기본 번호 배지 대신 이것을 그린다(운영·이슈·결정 칩)
   badge?: ReactNode
@@ -63,10 +63,12 @@ export function SectionTitle({ no, badge, title, sub, right, compact }: {
   sub?: ReactNode
   right?: ReactNode
   compact?: boolean
+  // 좁은 화면(md 미만)에서 숨김 — 작성 칸을 넓게 쓰려고(2026-12-01)
+  narrowHidden?: boolean
 }) {
   return (
     <div
-      className={`flex items-center gap-2.5 ${compact ? 'mb-2 pb-1.5' : 'mb-3.5 pb-2'}`}
+      className={`${narrowHidden ? 'hidden md:flex' : 'flex'} items-center gap-2.5 ${compact ? 'mb-2 pb-1.5' : 'mb-3.5 pb-2'}`}
       style={{ borderBottom: `2px solid ${SECTION_BORDER}` }}
     >
       {badge ?? (

@@ -765,9 +765,10 @@ function RegularReportView({ supabase, kindSwitch }: { supabase: ReturnType<type
           </span>
         )
         return (
-          <div className="flex items-center gap-x-4 gap-y-2 px-6 py-3 flex-shrink-0 flex-wrap" style={{ borderBottom: `1px solid ${S.border}` }}>
-            <div className="flex items-center gap-3">
-              <p className="text-[15px] font-semibold" style={{ color: S.t1 }}>업무보고</p>
+          // 좁은 화면(md 미만): 제목·기간 글자·진행률·"+ 새 보고"(⋯ 메뉴로 이동)를 빼고 여백을 줄여 머리줄을 1~2줄로(2026-12-01)
+          <div className="flex items-center gap-x-2 md:gap-x-4 gap-y-1.5 md:gap-y-2 px-2 py-1.5 md:px-6 md:py-3 flex-shrink-0 flex-wrap" style={{ borderBottom: `1px solid ${S.border}` }}>
+            <div className="flex items-center gap-2 md:gap-3">
+              <p className="hidden md:block text-[15px] font-semibold" style={{ color: S.t1 }}>업무보고</p>
               {kindSwitch}
               <div className="flex items-center gap-1 rounded-xl p-1" style={{ background: 'rgba(var(--ink-rgb),0.04)' }}>
                 {([['write', '작성'], ['archive', '아카이브']] as const).map(([k, label]) => (
@@ -790,7 +791,7 @@ function RegularReportView({ supabase, kindSwitch }: { supabase: ReturnType<type
             </div>
 
             {mode === 'write' && currentReport && (
-              <div className="flex items-center gap-3 flex-wrap min-w-0">
+              <div className="flex items-center gap-2 md:gap-3 flex-wrap min-w-0">
                 {/* 회차 선택: ◀ 이전 회차 · [보고일 · 상태 ▾] · 다음 회차 ▶ */}
                 <div className="flex items-center gap-1">
                   {navBtn(olderReport, '◀', '이전 보고')}
@@ -882,8 +883,8 @@ function RegularReportView({ supabase, kindSwitch }: { supabase: ReturnType<type
                   </div>
                 ) : (
                   <div className="flex items-center gap-1.5">
-                    <span className="text-[11px]" style={{ color: S.t4 }}>기간</span>
-                    <span className="text-[12px]" style={{ color: S.t2 }}>{fmtPeriodLabel(currentReport.period_start, currentReport.period_end)}</span>
+                    <span className="hidden md:inline text-[11px]" style={{ color: S.t4 }}>기간</span>
+                    <span className="hidden md:inline text-[12px]" style={{ color: S.t2 }}>{fmtPeriodLabel(currentReport.period_start, currentReport.period_end)}</span>
                     {!readOnly && (
                       <button
                         onClick={() => setEditingDates(true)}
@@ -900,7 +901,7 @@ function RegularReportView({ supabase, kindSwitch }: { supabase: ReturnType<type
                 {/* 작성 진행률 — 주제가 0개면 숨긴다. 상세 문구는 hover title로. */}
                 {totalTopicCount > 0 && (
                   <div
-                    className="flex items-center gap-1.5"
+                    className="hidden md:flex items-center gap-1.5"
                     title={`${totalTopicCount}개 주제 · ${writtenCount}개 작성 · ${totalTopicCount - writtenCount}개 미작성`}
                   >
                     <span className="text-[11.5px]" style={{ color: S.t3 }}>{writtenCount}/{totalTopicCount}</span>
@@ -912,11 +913,46 @@ function RegularReportView({ supabase, kindSwitch }: { supabase: ReturnType<type
               </div>
             )}
 
+            {/* 좁은 화면 전용: 목차 · 지금 안건(이전/다음) · 컨텍스트를 머리줄로 올리고 본문 제목행·옆 버튼은 숨긴다(2026-12-01) */}
+            {mode === 'write' && currentReport && (
+              <div className="md:hidden flex items-center gap-1.5 min-w-0 flex-1">
+                <button onClick={() => setTopicDrawerOpen(true)}
+                  className="flex-shrink-0 px-2 py-1 rounded-lg text-[11px]"
+                  style={{ color: S.t3, background: 'rgba(var(--ink-rgb),0.05)' }}>
+                  목차
+                </button>
+                {selectedTopic && (
+                  <>
+                    <button onClick={goPrevTopic} disabled={!hasPrevTopic} title="이전 주제"
+                      className="flex-shrink-0 w-6 h-6 flex items-center justify-center rounded-lg text-[12px] disabled:opacity-30"
+                      style={{ color: S.t3 }}>‹</button>
+                    <span className="flex-shrink-0 text-[11px] font-bold px-1.5 py-[1px] rounded-md"
+                      style={{ background: S.accentDim, color: S.accentText, border: `1px solid ${S.accentBorder}` }}>
+                      안건{selectedTopicIndex + 1}
+                    </span>
+                    <span className="text-[13px] font-bold truncate min-w-0" style={{ color: S.t1 }}>
+                      {selectedEntry?.topic_title_snapshot ?? selectedTopic.title}
+                    </span>
+                    <button onClick={goNextTopic} disabled={!hasNextTopic} title="다음 주제"
+                      className="flex-shrink-0 w-6 h-6 flex items-center justify-center rounded-lg text-[12px] disabled:opacity-30"
+                      style={{ color: S.t3 }}>›</button>
+                  </>
+                )}
+                {!itemSection && (
+                  <button onClick={() => setContextDrawerOpen(true)}
+                    className="flex-shrink-0 px-2 py-1 rounded-lg text-[11px]"
+                    style={{ color: S.t3, background: 'rgba(var(--ink-rgb),0.05)' }}>
+                    컨텍스트
+                  </button>
+                )}
+              </div>
+            )}
+
             <div className="flex items-center gap-2 ml-auto">
               {mode === 'write' && currentReport && (
                 <>
                   <button onClick={handleNewReport}
-                    className="px-3 py-1.5 rounded-lg text-[12px] font-medium transition-colors"
+                    className="hidden md:block px-3 py-1.5 rounded-lg text-[12px] font-medium transition-colors"
                     style={{ color: S.t3, background: 'rgba(var(--ink-rgb),0.04)' }}
                   >
                     + 새 보고
@@ -943,6 +979,13 @@ function RegularReportView({ supabase, kindSwitch }: { supabase: ReturnType<type
                         className="absolute right-0 top-full mt-1 z-50 rounded-xl py-1"
                         style={{ width: 160, background: 'var(--surface-elevated)', border: `1px solid ${S.borderStrong}`, boxShadow: '0 12px 32px rgba(0,0,0,0.25)' }}
                       >
+                        <button
+                          onClick={() => { setMoreOpen(false); void handleNewReport() }}
+                          className="md:hidden w-full text-left px-3 py-2 text-[12.5px] transition-colors hover:bg-[rgba(var(--ink-rgb),0.06)]"
+                          style={{ color: S.t1 }}
+                        >
+                          + 새 보고
+                        </button>
                         <button
                           onClick={() => { setMoreOpen(false); setFullViewOpen(true) }}
                           className="w-full text-left px-3 py-2 text-[12.5px] transition-colors hover:bg-[rgba(var(--ink-rgb),0.06)]"
@@ -1012,7 +1055,7 @@ function RegularReportView({ supabase, kindSwitch }: { supabase: ReturnType<type
 
               <button
                 onClick={() => setTopicDrawerOpen(true)}
-                className="lg:hidden flex-shrink-0 self-start mt-3 ml-2 px-2.5 py-1.5 rounded-lg text-[11px]"
+                className="hidden md:block lg:hidden flex-shrink-0 self-start mt-3 ml-2 px-2.5 py-1.5 rounded-lg text-[11px]"
                 style={{ color: S.t3, background: 'rgba(var(--ink-rgb),0.05)' }}
               >
                 목차
@@ -1021,7 +1064,8 @@ function RegularReportView({ supabase, kindSwitch }: { supabase: ReturnType<type
               {/* 미리보기가 열려 있으면 가운데는 작성 칸 최대 폭(대조 표 880+230 / 3-x 표 1200 + 좌우 여백)까지만
                   쓰고, 남는 폭은 미리보기가 가져간다 — 가운데와 미리보기 사이 빈 여백이 생기지 않게. */}
               <div
-                className={`flex-1 min-w-0 h-full overflow-hidden flex flex-col ${docked ? '[--wr-max:none]' : ''}`}
+                // 창 높이가 낮으면 요약·편집 칸을 최소 높이 아래로 누르지 않고 이 열 전체를 스크롤한다(2026-12-01)
+                className={`flex-1 min-w-0 h-full overflow-y-auto overflow-x-hidden scrollbar-none flex flex-col ${docked ? '[--wr-max:none]' : ''}`}
                 // 3열(목차·본문·미리보기) 모두 같은 옅은 회색 판 — 아래 끝은 같은 줄에서 끊기고 페이지 여백이 드러난다.
                 // 칸 구분은 얇은 세로선만.
                 style={{ background: 'rgba(var(--ink-rgb),0.015)', borderLeft: '1px solid rgba(var(--ink-rgb),0.07)' }}
@@ -1039,7 +1083,7 @@ function RegularReportView({ supabase, kindSwitch }: { supabase: ReturnType<type
                   onOpenPreview={isLg && !docked ? () => setPreview(true) : undefined}
                   fillHeight={!!itemSection || !isFixedKey(selection)}
                 />
-                <div className="flex-1 min-h-0">
+                <div className="flex-1 min-h-[360px]">
                 {itemSection ? (
                   <ItemSectionPanel
                     key={`${currentReport.id}:${selection}`}
@@ -1093,7 +1137,7 @@ function RegularReportView({ supabase, kindSwitch }: { supabase: ReturnType<type
               {/* 넓은 화면에서 미리보기가 오른쪽을 차지하면 4번 다음 단계 히스토리(RIGHT)는 이 버튼 서랍으로 연다 */}
               {!itemSection && <button
                 onClick={() => setContextDrawerOpen(true)}
-                className="lg:hidden flex-shrink-0 self-start mt-3 mr-2 px-2.5 py-1.5 rounded-lg text-[11px]"
+                className="hidden md:block lg:hidden flex-shrink-0 self-start mt-3 mr-2 px-2.5 py-1.5 rounded-lg text-[11px]"
                 style={{ color: S.t3, background: 'rgba(var(--ink-rgb),0.05)' }}
               >
                 컨텍스트

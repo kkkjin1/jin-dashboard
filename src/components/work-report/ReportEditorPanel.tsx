@@ -428,7 +428,7 @@ const ReportEditorPanel = forwardRef<ReportEditorPanelHandle, Props>(function Re
     const value = selection === 'issues' ? issuesText : nextStepsText
     const setValue = selection === 'issues' ? setIssuesText : setNextStepsText
     return (
-      <div className="h-full overflow-y-auto scrollbar-none px-8 py-5">
+      <div className="h-full overflow-y-auto scrollbar-none px-3 py-3 md:px-8 md:py-5">
         {/* topic 4-field 구조를 억지로 적용하지 않되, "제목 → 설명 → 편집기"라는 동일한
             Writing Workspace 골격은 topic 섹션과 맞춘다(4-field는 그대로 topic 전용).
             CENTER pane(flex-1) 자체는 넓게 두되, 실제 읽고 쓰는 content column은
@@ -631,11 +631,12 @@ const ReportEditorPanel = forwardRef<ReportEditorPanelHandle, Props>(function Re
   )
 
   return (
-    <div className="h-full overflow-y-auto scrollbar-none px-8 py-5">
+    <div className="h-full overflow-y-auto scrollbar-none px-3 py-3 md:px-8 md:py-5">
     <div className="flex flex-col min-h-full" style={{ maxWidth: `var(--wr-max, ${WRITING_CONTENT_WIDTH + (showPrev ? prevColW : 0)}px)` }}>
       {/* 제목행 — 위 고정 "1 핵심 요약"과 같은 층위(번호 배지 2.x + 제목). NEW/업데이트됨 배지는
           LEFT Outline에서만 보여준다(중복 제거). 순차 이동은 오른쪽 끝. */}
       <SectionTitle
+        narrowHidden
         no={topicNo ?? '안건'}
         title={entry.topic_title_snapshot}
         right={<>

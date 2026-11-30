@@ -260,7 +260,8 @@ export default function TopNav() {
       </header>
 
       {/* ── 모바일 상단 헤더 ── */}
-      <header className="theme-transition md:hidden flex items-center justify-between h-12 px-4 flex-shrink-0">
+      {/* 업무보고는 좁은 화면에서 작성 칸 높이를 최대로 쓰려고 이 머리 바를 숨긴다(2026-12-01) */}
+      <header className={`theme-transition md:hidden ${pathname.startsWith('/work-report') ? 'hidden' : 'flex'} items-center justify-between h-12 px-4 flex-shrink-0`}>
         <div className="flex items-center gap-2">
           <div className="w-6 h-6 bg-[var(--accent-primary)] rounded-md flex items-center justify-center">
             <span className="text-[10px] font-bold text-white">인</span>

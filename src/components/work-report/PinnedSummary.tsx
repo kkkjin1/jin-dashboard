@@ -37,6 +37,9 @@ interface Props {
 
 // 상단 칸 최대 높이 — 넘치면 칸 안에서 스크롤(아래 편집 칸 + 한 화면 맞춤을 위해)
 const SUMMARY_MAX_H = 130
+// 비율(35%) 모드 최소 높이 — 노트북에서 창 높이를 줄여도 요약 칸이 한 줄로 눌리지 않게(2026-12-01).
+// 모자라면 가운데 열 전체가 스크롤된다(page.tsx).
+const SUMMARY_FILL_MIN_H = 250
 
 export type PinnedSummaryHandle = {
   flushPending: () => Promise<void>
@@ -103,14 +106,15 @@ const PinnedSummary = forwardRef<PinnedSummaryHandle, Props>(function PinnedSumm
 
   return (
     <div
-      className={`px-8 pt-4 pb-3 ${fillHeight ? 'flex flex-col min-h-0' : 'flex-shrink-0'}`}
-      style={{ borderBottom: `1px solid ${S.border}`, ...(fillHeight ? { flex: '0 0 35%' } : null) }}
+      className={`px-3 pt-2 md:px-8 md:pt-4 pb-3 ${fillHeight ? 'flex flex-col min-h-0' : 'flex-shrink-0'}`}
+      style={{ borderBottom: `1px solid ${S.border}`, ...(fillHeight ? { flex: '0 0 35%', minHeight: SUMMARY_FILL_MIN_H } : null) }}
       ref={boxRef}
     >
     {/* 아래 2번 주제 대조 표와 같은 폭·같은 왼쪽 열 너비 — 두 표의 세로선이 맞게 */}
     <div className={fillHeight ? 'flex flex-col flex-1 min-h-0' : undefined} style={{ maxWidth: `var(--wr-max, ${maxWidth ?? WRITING_CONTENT_WIDTH + (showPrev ? prevColW : 0)}px)` }}>
       <SectionTitle
         compact
+        narrowHidden
         no={<Sparkles size={13} />}
         title="핵심 요약"
         sub="상단 고정"

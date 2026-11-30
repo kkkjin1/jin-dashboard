@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import { usePathname } from 'next/navigation'
 import Sidebar from './Sidebar'
 import TopNav from './TopNav'
 import QuickMemoPanel from '@/components/memo/QuickMemoPanel'
@@ -11,6 +12,7 @@ import RecentHistoryPanel from '@/components/RecentHistoryPanel'
 
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const [collapsed, setCollapsed] = useState(false)
+  const compactPage = usePathname().startsWith('/work-report')
 
   return (
     <div className="theme-transition w-full h-screen overflow-hidden flex relative" style={{ background: 'var(--bg-page)' }}>
@@ -33,7 +35,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
         {/* pb: 모바일은 fixed BottomNav(높이 + safe-area)에 콘텐츠가 가려지지 않도록 여유 확보,
             데스크톱은 기존 pb-3 그대로 유지 */}
-        <main className="flex-1 min-h-0 overflow-y-auto scrollbar-hide px-6 pt-5 pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-3">
+        {/* 업무보고는 좁은 화면에서 위·옆 여백을 줄여 작성 칸을 넓게(2026-12-01) */}
+        <main className={`flex-1 min-h-0 overflow-y-auto scrollbar-hide ${compactPage ? 'px-2 pt-1 md:px-6 md:pt-5' : 'px-6 pt-5'} pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-3`}>
           {children}
         </main>
       </div>
