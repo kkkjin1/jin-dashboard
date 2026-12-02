@@ -383,7 +383,7 @@ export default function MeetingDetailPage() {
 
   // Track B-5: 새 노트 작성 컴포즈 박스의 autosave entityId(create-flow 임시 id) —
   // 탭별 격리 목적으로 sessionStorage에 회의별로 보관(MeetingNotesNew.tsx의
-  // QID_STORAGE_KEY와 동일 원리). 저장 성공 시 실제 meeting_notes.id로 rebind된다.
+  // QID_STORAGE_KEY와 동일 원리). 2026-12-02부터 이 qid가 그대로 meeting_notes.id가 된다(자동저장).
   const [newNoteQid, setNewNoteQid] = useState('')
   const [legacyMigrationPending, setLegacyMigrationPending] = useState(false)
   const legacyMigrationDoneRef = useRef(false)
@@ -393,6 +393,20 @@ export default function MeetingDetailPage() {
   // "이미 있음"으로 오판한다(실측 확인된 레이스). 그래서 활성화 직전 시점의
   // 버퍼 상태를 여기 미리 저장해 두고, 마이그레이션 effect는 이 값만 읽는다.
   const pendingLegacyRef = useRef<{ legacyContent: string; legacyTitle: string; hadExistingBuffer: boolean } | null>(null)
+
+  // ── "회의 내용" 입력칸 자동저장(2026-12-02) ──────────────────────────────
+  // 글이 들어가면 잠시 뒤 meeting_notes에 id=newNoteQid로 바로 저장하고, 이후엔 같은 행을
+  // 고쳐 쓴다. 저장 버튼 없이도 회의록이 남게 하려는 것(저장 버튼을 안 눌러 본문이
+  // 통째로 사라진 사고 대응). "완료 · 새 노트"는 이 노트를 목록으로 넘기고 새 노트를 연다.
+  const composeRowExistsRef = useRef(false)
+  const composeRowRef = useRef<MeetingNoteRow | null>(null)
+  const composeChainRef = useRef<Promise<boolean>>(Promise.resolve(true))
+  const composeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const composeRetryRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const composeDirtyRef = useRef(false)
+  const composeLatestRef = useRef({ qid: '', title: '', content: '' })
+  const [composeState, setComposeState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
+  const [composeSavedAt, setComposeSavedAt] = useState<string | null>(null)
 
   useEffect(() => {
     const key = `meeting_note_new_qid_${id}`
@@ -416,7 +430,24 @@ export default function MeetingDetailPage() {
     }
 
     legacyMigrationDoneRef.current = false
-    setNewNoteQid(qid)
+    // 자동저장(2026-12-02)부터 qid가 곧 meeting_notes.id다. 같은 탭에서 다시 들어왔는데
+    // 그 qid로 이미 노트가 저장돼 있으면(쓰다가 나갔던 경우) 새 qid로 새 노트를 시작한다 —
+    // 저장된 노트는 오른쪽 목록에 이미 보인다.
+    let cancelled = false
+    ;(async () => {
+      const { data: existing } = await supabase.from('meeting_notes').select('id').eq('id', qid).maybeSingle()
+      if (cancelled) return
+      if (existing) {
+        clearAutosaveBuffer('meeting_note', qid, 'draft')
+        qid = crypto.randomUUID()
+        try { sessionStorage.setItem(key, qid) } catch {}
+      }
+      composeRowExistsRef.current = false
+      composeRowRef.current = null
+      setNewNoteQid(qid)
+    })()
+    return () => { cancelled = true }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id])
 
   // meeting_id를 초안 안에 같이 넣는다 — 임시 qid는 탭(sessionStorage)마다 새로 생겨서,
@@ -434,7 +465,7 @@ export default function MeetingDetailPage() {
   })
 
   // 다른 탭(또는 닫힌 탭)에서 쓰다가 저장 안 된 이 회의의 초안 — 서버 autosave_drafts에서 찾는다.
-  // 저장된 초안은 rebind로 entity_id가 실제 meeting_notes.id가 되므로 그런 건 제외한다.
+  // 이미 meeting_notes에 저장된 초안(entity_id = 노트 id)은 제외한다.
   const [orphanDraft, setOrphanDraft] = useState<{ qid: string; title: string; content: string; updatedAt: string } | null>(null)
   useEffect(() => {
     if (!newNoteQid) return
@@ -468,6 +499,8 @@ export default function MeetingDetailPage() {
     if (!orphanDraft) return
     const d = orphanDraft
     try { sessionStorage.setItem(`meeting_note_new_qid_${id}`, d.qid) } catch {}
+    composeRowExistsRef.current = false
+    composeRowRef.current = null
     legacyMigrationDoneRef.current = true
     setNoteTitle(d.title || defaultNoteTitle())
     setNoteInput(d.content)
@@ -482,16 +515,90 @@ export default function MeetingDetailPage() {
     setOrphanDraft(null)
   }
 
-  // 저장 안 된 입력이 있는 채로 탭을 닫거나 새로고침하면 브라우저 경고를 띄운다.
+  // 입력칸 내용을 meeting_notes에 반영 — 한 번에 하나씩 순서대로(chain) 실행한다.
+  // 본문이 비면: 이미 만든 행은 지운다(빈 노트를 남기지 않음). created_at도 같이 갱신해
+  // 작성 중 노트가 "수정됨"으로 표시되지 않게 한다(wasEdited = updated_at > created_at).
+  function syncCompose(): Promise<boolean> {
+    const run = async (): Promise<boolean> => {
+      const { qid, title, content } = composeLatestRef.current
+      if (!qid) return true
+      composeDirtyRef.current = false
+      const hasText = !!content.replace(/<[^>]*>/g, '').trim()
+      const now = new Date().toISOString()
+      setComposeState('saving')
+      let ok = true
+      if (!hasText) {
+        if (composeRowExistsRef.current) {
+          const { error } = await supabase.from('meeting_notes').delete().eq('id', qid)
+          if (error) ok = false
+          else { composeRowExistsRef.current = false; composeRowRef.current = null }
+        }
+      } else if (!composeRowExistsRef.current) {
+        const { data, error } = await supabase.from('meeting_notes').insert({
+          id: qid, meeting_id: id, title: title.trim() || defaultNoteTitle(), content,
+          is_prep: false, created_at: now, updated_at: now,
+        }).select('*').single()
+        if (error || !data) ok = false
+        else { composeRowExistsRef.current = true; composeRowRef.current = data as MeetingNoteRow }
+      } else {
+        const { data, error } = await supabase.from('meeting_notes')
+          .update({ title: title.trim() || defaultNoteTitle(), content, created_at: now, updated_at: now })
+          .eq('id', qid).select('*').single()
+        if (error || !data) ok = false
+        else composeRowRef.current = data as MeetingNoteRow
+      }
+      if (!ok) {
+        composeDirtyRef.current = true
+        setComposeState('error')
+        if (composeRetryRef.current) clearTimeout(composeRetryRef.current)
+        composeRetryRef.current = setTimeout(() => { void syncCompose() }, 5000)
+      } else if (composeDirtyRef.current) {
+        // 저장 도중에 또 입력됨 — 다음 debounce가 처리한다.
+      } else {
+        setComposeState(hasText ? 'saved' : 'idle')
+        if (hasText) setComposeSavedAt(now)
+      }
+      return ok
+    }
+    composeChainRef.current = composeChainRef.current.then(run, run)
+    return composeChainRef.current
+  }
+
   useEffect(() => {
+    composeLatestRef.current = { qid: newNoteQid, title: noteTitle, content: noteInput }
+    if (!newNoteQid) return
+    const hasText = !!noteInput.replace(/<[^>]*>/g, '').trim()
+    if (!hasText && !composeRowExistsRef.current) return // 아직 쓴 게 없음
+    composeDirtyRef.current = true
+    if (composeTimerRef.current) clearTimeout(composeTimerRef.current)
+    composeTimerRef.current = setTimeout(() => { composeTimerRef.current = null; void syncCompose() }, 1000)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [noteTitle, noteInput, newNoteQid])
+
+  // 화면을 떠나거나(언마운트) 탭이 가려질 때 남은 입력을 바로 저장한다.
+  useEffect(() => {
+    function flushNow() {
+      if (!composeDirtyRef.current) return
+      if (composeTimerRef.current) { clearTimeout(composeTimerRef.current); composeTimerRef.current = null }
+      void syncCompose()
+    }
+    function onVisibility() { if (document.visibilityState === 'hidden') flushNow() }
     function onBeforeUnload(e: BeforeUnloadEvent) {
-      if (!noteInput.replace(/<[^>]*>/g, '').trim()) return
+      if (!composeDirtyRef.current) return
+      flushNow()
       e.preventDefault()
       e.returnValue = ''
     }
+    document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('beforeunload', onBeforeUnload)
-    return () => window.removeEventListener('beforeunload', onBeforeUnload)
-  }, [noteInput])
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('beforeunload', onBeforeUnload)
+      if (composeRetryRef.current) clearTimeout(composeRetryRef.current)
+      flushNow()
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   function applyNewNoteRecovered() {
     if (!newNoteAutosave.recovered) return
@@ -733,62 +840,33 @@ export default function MeetingDetailPage() {
     setMeeting(prev => prev ? { ...prev, ...updates } : prev)
   }
 
-  // Track B-4: meeting_notes 단일 row INSERT. meetings.notes는 더 이상
-  // 건드리지 않는다(dual-write 차단). created_at/updated_at을 같은 값으로
-  // 명시해 신규 노트가 "수정됨"으로 표시되지 않도록 한다(wasEdited 참조).
+  // "완료 · 새 노트"(Ctrl+Enter): 남은 입력을 저장한 뒤 이 노트를 오른쪽 목록으로 넘기고
+  // 입력칸을 새 노트(새 qid)로 비운다. 저장이 실패하면 입력칸을 그대로 둔다.
   async function saveNote() {
     if (!noteInput.replace(/<[^>]*>/g, '').trim() || !meeting) return
-    const now = new Date().toISOString()
+    if (composeTimerRef.current) { clearTimeout(composeTimerRef.current); composeTimerRef.current = null }
+    composeLatestRef.current = { qid: newNoteQid, title: noteTitle, content: noteInput }
+    composeDirtyRef.current = true
+    const ok = await syncCompose()
+    const row = composeRowRef.current
+    if (!ok || !row) return
     const savedQid = newNoteQid
-    const { data } = await supabase.from('meeting_notes').insert({
-      meeting_id: id,
-      title: noteTitle.trim() || defaultNoteTitle(),
-      content: noteInput,
-      is_prep: false,
-      created_at: now,
-      updated_at: now,
-    }).select('*').single()
-    if (data) {
-      setRegularNotes(prev => [data as MeetingNoteRow, ...prev])
-      // 저장한 노트는 RIGHT 트리의 "현재" 날짜 아래에 쌓이고, 미리보기에 바로 띄운다.
-      setMeetingPreview(null)
-      setSelectedNoteId((data as MeetingNoteRow).id)
-    }
-
-    // Track B-5: canonical INSERT가 실제로 성공한 뒤에만 'draft'(임시 qid)를
-    // 진짜 meeting_notes.id로 rebind — 실패 시 위에서 이미 return하지 않았으므로
-    // data가 없을 수 있고, 그 경우 rebind하지 않는다(draft는 그대로 보존해 재시도 가능).
-    if (data && savedQid) {
-      try {
-        const result = await newNoteAutosave.flush({ source: 'final', rebindToEntityId: data.id })
-        if (!result.rebind?.ok) {
-          console.error('meeting_note_new_autosave_rebind_failed', {
-            event: 'meeting_note_new_autosave_rebind_failed',
-            qid: savedQid,
-            canonicalId: data.id,
-            step: result.ok ? 'rebind' : 'sync',
-            error: result.rebind?.error ?? result.error ?? 'unknown',
-            timestamp: new Date().toISOString(),
-          })
-        }
-      } catch (e) {
-        console.error('meeting_note_new_autosave_rebind_failed', {
-          event: 'meeting_note_new_autosave_rebind_failed',
-          qid: savedQid,
-          canonicalId: data.id,
-          step: 'flush',
-          error: e instanceof Error ? e.message : 'unknown',
-          timestamp: new Date().toISOString(),
-        })
-      }
-      clearAutosaveBuffer('meeting_note', savedQid, 'draft')
-      try { sessionStorage.removeItem(`meeting_note_new_qid_${id}`) } catch {}
-      const freshQid = crypto.randomUUID()
-      try { sessionStorage.setItem(`meeting_note_new_qid_${id}`, freshQid) } catch {}
-      legacyMigrationDoneRef.current = true // 이미 legacy는 처리됐거나 애초에 없었음 — 새 qid에서 재실행 불필요
-      setNewNoteQid(freshQid)
-    }
-
+    setRegularNotes(prev => [row, ...prev.filter(n => n.id !== row.id)])
+    // 저장한 노트는 RIGHT 트리의 "현재" 날짜 아래에 쌓이고, 미리보기에 바로 띄운다.
+    setMeetingPreview(null)
+    setSelectedNoteId(row.id)
+    try { await newNoteAutosave.flush({ source: 'final' }) } catch {}
+    clearAutosaveBuffer('meeting_note', savedQid, 'draft')
+    const freshQid = crypto.randomUUID()
+    try { sessionStorage.setItem(`meeting_note_new_qid_${id}`, freshQid) } catch {}
+    legacyMigrationDoneRef.current = true // 이미 legacy는 처리됐거나 애초에 없었음 — 새 qid에서 재실행 불필요
+    composeRowExistsRef.current = false
+    composeRowRef.current = null
+    composeDirtyRef.current = false
+    composeLatestRef.current = { qid: freshQid, title: defaultNoteTitle(), content: '' }
+    setComposeState('idle')
+    setComposeSavedAt(null)
+    setNewNoteQid(freshQid)
     setNoteInput('')
     setNoteTitle(defaultNoteTitle())
     setNewNoteKey(k => k + 1)
@@ -991,10 +1069,15 @@ export default function MeetingDetailPage() {
                 onExpand={() => setShowFullscreenNew(true)}
                 minHeight={200}
               />
-              <div className="flex justify-end mt-2">
+              <div className="flex justify-end items-center gap-3 mt-2">
+                <span className={`text-[11px] ${composeState === 'error' ? 'text-red-500' : 'text-[rgba(var(--text-rgb),0.45)]'}`}>
+                  {composeState === 'saving' && '저장 중…'}
+                  {composeState === 'saved' && composeSavedAt && `저장됨 · ${new Date(composeSavedAt).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}`}
+                  {composeState === 'error' && '저장 실패 — 다시 시도 중'}
+                </span>
                 <button onClick={saveNote} disabled={!noteInput.replace(/<[^>]*>/g, '').trim()}
                   className="text-xs bg-[rgba(76,127,224,0.1)] text-[var(--accent-primary)] border border-[rgba(76,127,224,0.25)] px-4 py-1.5 rounded-md hover:bg-[rgba(76,127,224,0.18)] disabled:opacity-30 transition-colors">
-                  저장 (Ctrl+Enter)
+                  완료 · 새 노트 (Ctrl+Enter)
                 </button>
               </div>
             </div>
