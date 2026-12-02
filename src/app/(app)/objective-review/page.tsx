@@ -165,13 +165,14 @@ function EntryModal({
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.key === 'Escape') {
-        if (editing) { setVal(entry.content); setEditing(false) }
+        if (editing) void handleSave()
         else onClose()
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [editing, entry.content, onClose])
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editing, val, onClose])
 
   // 자동저장 — 타이핑 멈추고 1.5초 후 조용히 저장 (창 전환/오탈출로 인한 유실 방지)
   useEffect(() => {
@@ -188,6 +189,7 @@ function EntryModal({
   }, [val, editing, onSave])
 
   async function handleSave() {
+    if (val === lastSavedRef.current) { setEditing(false); return }
     setSaving(true)
     await onSave(val)
     lastSavedRef.current = val
@@ -246,7 +248,7 @@ function EntryModal({
             <TiptapEditor
               dark value={val} onChange={setVal}
               onSubmit={handleSave}
-              onEscape={() => { setVal(entry.content); setEditing(false) }}
+              onEscape={() => { void handleSave() }}
               autoFocus minHeight={460}
             />
           ) : (
@@ -260,18 +262,12 @@ function EntryModal({
         {editing && (
           <div className="flex items-center justify-end gap-2 px-6 py-3" style={{ borderTop: '1px solid rgba(var(--ink-rgb),0.08)' }}>
             <button
-              onClick={() => { setVal(entry.content); setEditing(false) }}
-              className="px-4 py-1.5 rounded-lg text-[12px] text-[rgba(var(--text-rgb),0.45)] hover:text-[rgba(var(--text-rgb),0.7)] transition-colors"
-            >
-              취소
-            </button>
-            <button
               onClick={handleSave}
               disabled={saving}
               className="px-4 py-1.5 rounded-lg text-[12px] font-medium transition-colors disabled:opacity-40"
               style={{ background: 'rgba(76,127,224,0.2)', color: 'var(--accent-text)', border: '1px solid rgba(76,127,224,0.3)' }}
             >
-              {saving ? '저장 중…' : '저장'}
+              {saving ? '저장 중…' : '완료'}
             </button>
           </div>
         )}
@@ -331,7 +327,7 @@ function MatrixCell({
       onBlur={e => { if (!wf.current) return; if (!e.currentTarget.contains(e.relatedTarget as Node)) save() }}
     >
       <TiptapEditor dark value={val} onChange={setVal} onSubmit={save}
-        onEscape={() => { setVal(entry?.content ?? ''); setEditing(false) }}
+        onEscape={() => { void save() }}
         autoFocus minHeight={100} />
     </div>
   )

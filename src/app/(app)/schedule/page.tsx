@@ -13,6 +13,7 @@ import { fetchMeetingNotesByMeetingIds, type MeetingNotesGrouped, type MeetingNo
 import { scheduleOccursOn } from '@/lib/meetingSchedule'
 import { CATEGORY_PALETTE, MEETING_CATEGORY, FIXED_MEETING_TAGS, type CategoryColorKey, colorKeyFromName } from '@/lib/categoryColors'
 import { GlassSelect } from '@/components/ui/GlassSelect'
+import { usePrepMemoAutosave } from '@/hooks/usePrepMemoAutosave'
 
 interface MeetingSchedule {
   id: string
@@ -310,42 +311,6 @@ export default function SchedulePage() {
 
   // 안건 사전 메모 상태 (key: `${scheduleId}_${dateStr}`)
   const [fixedMemoOpen,   setFixedMemoOpen]   = useState<Record<string, boolean>>({})
-  const [fixedMemoText,   setFixedMemoText]   = useState<Record<string, string>>({})
-  const [fixedMemoSaving, setFixedMemoSaving] = useState<Record<string, boolean>>({})
-  const [fixedMemoSaved,  setFixedMemoSaved]  = useState<Record<string, boolean>>({})
-
-  // Track B-4: meeting_notes에 is_prep=true row를 INSERT — meetings.notes는
-  // 더 이상 건드리지 않는다. 신규 meeting 생성 케이스의 비원자성은 B-4
-  // 설계 §6에서 승인된 수용 리스크(보상 write 추가하지 않음).
-  async function saveScheduleFixedMemo(schedule: MeetingSchedule, dateStr: string) {
-    const key = `${schedule.id}_${dateStr}`
-    const text = (fixedMemoText[key] ?? '').trim()
-    if (!text) return
-    setFixedMemoSaving(p => ({ ...p, [key]: true }))
-    const now = new Date().toISOString()
-    const category = schedule.category ?? '기타'
-    const existing = meetings.find(m => m.title === schedule.title && m.meeting_date?.startsWith(dateStr))
-    let meetingId = existing?.id
-    if (!meetingId) {
-      const { data } = await supabase.from('meetings').insert({ title: schedule.title, meeting_date: dateStr, category }).select('id, title, meeting_date, category').single()
-      if (data) { setMeetings(ms => [...ms, data as Pick<Meeting, 'id' | 'title' | 'meeting_date' | 'category'>]); meetingId = (data as Meeting).id }
-    }
-    if (meetingId) {
-      const { data: noteData } = await supabase.from('meeting_notes').insert({
-        meeting_id: meetingId, title: '사전 메모', content: text, is_prep: true, created_at: now, updated_at: now,
-      }).select('*').single()
-      if (noteData) {
-        setNotesByMeeting(prev => {
-          const g = prev[meetingId as string] ?? { regular: [], prep: [] }
-          return { ...prev, [meetingId as string]: { ...g, prep: [...g.prep, noteData as MeetingNoteRow] } }
-        })
-      }
-    }
-    setFixedMemoText(p => ({ ...p, [key]: '' }))
-    setFixedMemoSaving(p => ({ ...p, [key]: false }))
-    setFixedMemoSaved(p => ({ ...p, [key]: true }))
-    setTimeout(() => setFixedMemoSaved(p => ({ ...p, [key]: false })), 2500)
-  }
 
   // 고정회의(반복일정) 클릭 → 그날의 회의록으로 이동. 없으면 새로 만들어서 이동.
   async function goToFixedMeeting(schedule: MeetingSchedule, dateStr: string) {
@@ -361,6 +326,21 @@ export default function SchedulePage() {
   }
 
   const supabase = createClient()
+
+  // 고정회의 "안건" 메모 칸 — 자동저장(usePrepMemoAutosave, 홈과 공용)
+  const prepMemo = usePrepMemoAutosave<Pick<Meeting, 'id' | 'title' | 'meeting_date' | 'category'>>({
+    supabase,
+    getMeetings: () => meetings,
+    onMeetingCreated: m => setMeetings(ms => [...ms, m]),
+    onPrepFinished: (meetingId, row) => setNotesByMeeting(prev => {
+      const g = prev[meetingId] ?? { regular: [], prep: [] }
+      return { ...prev, [meetingId]: { ...g, prep: [...g.prep.filter(n => n.id !== row.id), row] } }
+    }),
+    meetingSelect: 'id, title, meeting_date, category',
+  })
+  const fixedMemoText = prepMemo.texts
+  const fixedMemoSaving = prepMemo.saving
+  const fixedMemoSaved = prepMemo.saved
 
   function loadData() {
     Promise.all([
@@ -1228,7 +1208,7 @@ export default function SchedulePage() {
                     </div>
                   ))}
                   {selectedDayFixedMeetings
-                    .filter(s => !selectedDayMeetings.some(m => m.title === s.title))
+                    .filter(s => !selectedDayMeetings.some(m => m.title === s.title) || fixedMemoOpen[`${s.id}_${format(selectedDay!, 'yyyy-MM-dd')}`])
                     .map(s => {
                       const dateStr = format(selectedDay!, 'yyyy-MM-dd')
                       const key = `${s.id}_${dateStr}`
@@ -1272,22 +1252,22 @@ export default function SchedulePage() {
                               <textarea
                                 autoFocus
                                 value={text}
-                                onChange={e => setFixedMemoText(p => ({ ...p, [key]: e.target.value }))}
+                                onChange={e => prepMemo.change(key, s, dateStr, e.target.value)}
                                 onKeyDown={e => {
-                                  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); saveScheduleFixedMemo(s, dateStr) }
+                                  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void prepMemo.finish(key, s, dateStr) }
                                   if (e.key === 'Escape') setFixedMemoOpen(p => ({ ...p, [key]: false }))
                                 }}
-                                placeholder="회의 안건 메모... (Ctrl+Enter)"
+                                placeholder="회의 안건 메모 (자동 저장 · Ctrl+Enter 마무리)"
                                 rows={2}
                                 className="flex-1 text-[12px] bg-[rgba(var(--ink-rgb),0.04)] border border-[rgba(var(--ink-rgb),0.09)] rounded-lg px-2.5 py-1.5 text-[rgba(var(--text-rgb),0.85)] resize-none outline-none placeholder:text-[rgba(var(--text-rgb),0.25)]"
                                 style={{ fontFamily: 'inherit', lineHeight: 1.5 }}
                               />
                               <button
-                                onClick={() => saveScheduleFixedMemo(s, dateStr)}
+                                onClick={() => void prepMemo.finish(key, s, dateStr)}
                                 disabled={!text.trim() || saving}
                                 className="text-[11px] px-3 py-1 rounded-lg self-end transition-all"
                                 style={{ background: text.trim() ? 'rgba(56,190,152,0.16)' : 'rgba(var(--ink-rgb),0.04)', border: `1px solid ${text.trim() ? 'rgba(56,190,152,0.3)' : 'rgba(var(--ink-rgb),0.07)'}`, color: text.trim() ? 'var(--fixed-meeting-text)' : 'rgba(var(--text-rgb),0.3)', cursor: text.trim() ? 'pointer' : 'default' }}>
-                                {saving ? '…' : '저장'}
+                                {saving ? '…' : '마무리'}
                               </button>
                             </div>
                           )}
