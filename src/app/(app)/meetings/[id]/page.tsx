@@ -419,7 +419,11 @@ export default function MeetingDetailPage() {
     setNewNoteQid(qid)
   }, [id])
 
-  const newNoteDraftValue = useMemo(() => ({ title: noteTitle, content: noteInput }), [noteTitle, noteInput])
+  // meeting_id를 초안 안에 같이 넣는다 — 임시 qid는 탭(sessionStorage)마다 새로 생겨서,
+  // 저장 버튼을 안 누른 채 탭을 닫으면 다음에 열 때 그 초안을 찾을 방법이 없었다
+  // (2026-12-02 피플본부리더미팅 11/04·11/06·11/24·11/30 본문 유실 사고). 아래
+  // 저장 안 된 초안 찾기 effect가 이 값으로 회의별 초안을 찾는다.
+  const newNoteDraftValue = useMemo(() => ({ title: noteTitle, content: noteInput, meeting_id: id }), [noteTitle, noteInput, id])
   const newNoteAutosave = useAutosave({
     supabase,
     enabled: !!newNoteQid,
@@ -428,6 +432,66 @@ export default function MeetingDetailPage() {
     fieldKey: 'draft',
     value: newNoteDraftValue,
   })
+
+  // 다른 탭(또는 닫힌 탭)에서 쓰다가 저장 안 된 이 회의의 초안 — 서버 autosave_drafts에서 찾는다.
+  // 저장된 초안은 rebind로 entity_id가 실제 meeting_notes.id가 되므로 그런 건 제외한다.
+  const [orphanDraft, setOrphanDraft] = useState<{ qid: string; title: string; content: string; updatedAt: string } | null>(null)
+  useEffect(() => {
+    if (!newNoteQid) return
+    let cancelled = false
+    ;(async () => {
+      let ignored = ''
+      try { ignored = sessionStorage.getItem(`meeting_note_orphan_ignored_${id}`) ?? '' } catch {}
+      const { data, error } = await supabase.from('autosave_drafts')
+        .select('entity_id, content, updated_at')
+        .eq('entity_type', 'meeting_note').eq('field_key', 'draft')
+        .eq('content->value->>meeting_id', id)
+        .order('updated_at', { ascending: false }).limit(10)
+      if (cancelled || error || !data) return
+      const candidates = (data as { entity_id: string; content: { value?: { title?: string; content?: string } }; updated_at: string }[])
+        .filter(d => d.entity_id !== newNoteQid && d.entity_id !== ignored
+          && (d.content?.value?.content ?? '').replace(/<[^>]*>/g, '').trim())
+      if (!candidates.length) { setOrphanDraft(null); return }
+      const { data: saved } = await supabase.from('meeting_notes').select('id').in('id', candidates.map(c => c.entity_id))
+      if (cancelled) return
+      const savedIds = new Set((saved ?? []).map(s => (s as { id: string }).id))
+      const hit = candidates.find(c => !savedIds.has(c.entity_id))
+      setOrphanDraft(hit ? { qid: hit.entity_id, title: hit.content.value?.title ?? '', content: hit.content.value?.content ?? '', updatedAt: hit.updated_at } : null)
+    })()
+    return () => { cancelled = true }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, newNoteQid])
+
+  // 적용: 그 초안의 qid를 이 탭이 이어받는다 — 이후 자동저장·저장(rebind)이 같은 초안 위에서 이어져
+  // 저장하면 고아 초안이 남지 않는다. 내용이 같으므로 이어받아도 잃는 것이 없다.
+  function applyOrphanDraft() {
+    if (!orphanDraft) return
+    const d = orphanDraft
+    try { sessionStorage.setItem(`meeting_note_new_qid_${id}`, d.qid) } catch {}
+    legacyMigrationDoneRef.current = true
+    setNoteTitle(d.title || defaultNoteTitle())
+    setNoteInput(d.content)
+    setNewNoteKey(k => k + 1)
+    setNewNoteQid(d.qid)
+    setOrphanDraft(null)
+  }
+  // 무시: 이 탭에서만 숨긴다. 초안 자체는 서버에 그대로 남는다(지우지 않음).
+  function ignoreOrphanDraft() {
+    if (!orphanDraft) return
+    try { sessionStorage.setItem(`meeting_note_orphan_ignored_${id}`, orphanDraft.qid) } catch {}
+    setOrphanDraft(null)
+  }
+
+  // 저장 안 된 입력이 있는 채로 탭을 닫거나 새로고침하면 브라우저 경고를 띄운다.
+  useEffect(() => {
+    function onBeforeUnload(e: BeforeUnloadEvent) {
+      if (!noteInput.replace(/<[^>]*>/g, '').trim()) return
+      e.preventDefault()
+      e.returnValue = ''
+    }
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [noteInput])
 
   function applyNewNoteRecovered() {
     if (!newNoteAutosave.recovered) return
@@ -897,6 +961,16 @@ export default function MeetingDetailPage() {
           <div className="mb-6">
             <h2 className="text-sm font-semibold text-[rgba(var(--text-rgb),0.8)] mb-3">회의 내용</h2>
             <div className="bg-[var(--surface-primary)] rounded-lg border border-[var(--border-default)] p-4 mb-3">
+              {orphanDraft && !newNoteAutosave.recovered && (
+                <div className="mb-2 px-3 py-2 rounded-lg text-[12px] flex items-center gap-2"
+                  style={{ background: 'rgba(200,120,40,0.12)', border: '1px solid rgba(200,120,40,0.3)', color: 'var(--text-primary)' }}>
+                  <span className="flex-1">
+                    저장 안 된 입력이 있습니다 · {orphanDraft.title || '제목 없음'} · {new Date(orphanDraft.updatedAt).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                  </span>
+                  <button onClick={applyOrphanDraft} className="underline underline-offset-2">불러오기</button>
+                  <button onClick={ignoreOrphanDraft} className="underline underline-offset-2">무시</button>
+                </div>
+              )}
               {newNoteAutosave.recovered && (
                 <div className="mb-2 px-3 py-2 rounded-lg text-[12px] flex items-center gap-2"
                   style={{ background: 'rgba(76,127,224,0.12)', border: '1px solid rgba(76,127,224,0.25)', color: 'var(--accent-soft)' }}>
