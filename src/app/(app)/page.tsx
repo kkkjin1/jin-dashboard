@@ -1345,37 +1345,116 @@ export default function HomePage() {
     setHoveredStId(null)
   }
 
-  // Track B-4: meeting_notes에 is_prep=true row를 INSERT — meetings.notes는
-  // 더 이상 건드리지 않는다. meeting이 없어 새로 만드는 경우 "meeting INSERT
-  // -> meeting_notes INSERT" 두 호출이 되어 원자성이 사라지지만(B-4 설계
-  // §6에서 승인된 수용 리스크), 실패 시 보상 write는 추가하지 않는다.
-  async function saveFixedMeetingMemo(schedule: MeetingSchedule, date: string = today, stateKey: string = schedule.id) {
-    const text = (fMemoTexts[stateKey] ?? '').trim()
-    if (!text) return
-    setFMemoSaving(p => ({ ...p, [stateKey]: true }))
-    const now = new Date().toISOString()
-    const category = schedule.category ?? '기타'
-    const existing = meetings.find(m => m.title === schedule.title && m.meeting_date?.startsWith(date))
-    let meetingId = existing?.id
-    if (!meetingId) {
-      const { data } = await sb.current.from('meetings').insert({ title: schedule.title, meeting_date: date, category }).select('*').single()
-      if (data) { setMeetings(prev => [...prev, data as Meeting]); meetingId = (data as Meeting).id }
-    }
-    if (meetingId) {
-      const { data: noteData } = await sb.current.from('meeting_notes').insert({
-        meeting_id: meetingId, title: '사전 메모', content: text, is_prep: true, created_at: now, updated_at: now,
-      }).select('*').single()
-      if (noteData) {
-        setNotesByMeeting(prev => {
-          const g = prev[meetingId as string] ?? { regular: [], prep: [] }
-          return { ...prev, [meetingId as string]: { ...g, prep: [...g.prep, noteData as MeetingNoteRow] } }
-        })
+  // 홈 고정회의 "안건" 메모 칸 자동저장(2026-12-02) — 입력이 멈추고 1.5초 뒤 그날 회의록의
+  // 사전 메모(meeting_notes, is_prep=true)로 저장하고, 이후엔 같은 행을 고쳐 쓴다. 회의록이
+  // 아직 없으면 먼저 만든다. 다 지우면 그 사전 메모를 지운다. Ctrl+Enter는 마무리 — 칸을
+  // 비우고 다음 입력은 새 사전 메모가 된다. 저장은 한 번에 하나씩 순서대로(chain).
+  const fMemoRowRef    = useRef<Record<string, { noteId: string | null; meetingId: string | null; row: MeetingNoteRow | null }>>({})
+  const fMemoCtxRef    = useRef<Record<string, { schedule: MeetingSchedule; date: string }>>({})
+  const fMemoTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
+  const fMemoChainRef  = useRef<Promise<boolean>>(Promise.resolve(true))
+  const fMemoTextsRef  = useRef(fMemoTexts)
+  fMemoTextsRef.current = fMemoTexts
+  const meetingsRef    = useRef(meetings)
+  meetingsRef.current  = meetings
+
+  function syncFixedMeetingMemo(stateKey: string): Promise<boolean> {
+    const run = async (): Promise<boolean> => {
+      const ctx = fMemoCtxRef.current[stateKey]
+      if (!ctx) return true
+      const { schedule, date } = ctx
+      const text = (fMemoTextsRef.current[stateKey] ?? '').trim()
+      const st = fMemoRowRef.current[stateKey] ?? { noteId: null, meetingId: null, row: null }
+      fMemoRowRef.current[stateKey] = st
+      const now = new Date().toISOString()
+      if (!text) {
+        if (!st.noteId) return true
+        const { error } = await sb.current.from('meeting_notes').delete().eq('id', st.noteId)
+        if (error) return false
+        st.noteId = null; st.row = null
+        return true
+      }
+      setFMemoSaving(p => ({ ...p, [stateKey]: true }))
+      try {
+        if (!st.meetingId) {
+          const existing = meetingsRef.current.find(m => m.title === schedule.title && m.meeting_date?.startsWith(date))
+          if (existing) st.meetingId = existing.id
+          else {
+            const { data, error } = await sb.current.from('meetings')
+              .insert({ title: schedule.title, meeting_date: date, category: schedule.category ?? '기타' }).select('*').single()
+            if (error || !data) return false
+            setMeetings(prev => [...prev, data as Meeting])
+            st.meetingId = (data as Meeting).id
+          }
+        }
+        if (!st.noteId) {
+          const { data, error } = await sb.current.from('meeting_notes').insert({
+            meeting_id: st.meetingId, title: '사전 메모', content: text, is_prep: true, created_at: now, updated_at: now,
+          }).select('*').single()
+          if (error || !data) return false
+          st.noteId = (data as MeetingNoteRow).id; st.row = data as MeetingNoteRow
+        } else {
+          const { data, error } = await sb.current.from('meeting_notes')
+            .update({ content: text, created_at: now, updated_at: now }).eq('id', st.noteId).select('*').single()
+          if (error || !data) return false
+          st.row = data as MeetingNoteRow
+        }
+        setFMemoSaved(p => ({ ...p, [stateKey]: true }))
+        setTimeout(() => setFMemoSaved(p => ({ ...p, [stateKey]: false })), 2500)
+        return true
+      } finally {
+        setFMemoSaving(p => ({ ...p, [stateKey]: false }))
       }
     }
+    const next = fMemoChainRef.current.then(run, run).then(ok => {
+      if (!ok) {
+        clearTimeout(fMemoTimersRef.current[stateKey])
+        fMemoTimersRef.current[stateKey] = setTimeout(() => { delete fMemoTimersRef.current[stateKey]; void syncFixedMeetingMemo(stateKey) }, 5000)
+      }
+      return ok
+    })
+    fMemoChainRef.current = next
+    return next
+  }
+
+  function changeFixedMeetingMemo(schedule: MeetingSchedule, date: string, stateKey: string, value: string) {
+    setFMemoTexts(p => ({ ...p, [stateKey]: value }))
+    fMemoTextsRef.current = { ...fMemoTextsRef.current, [stateKey]: value }
+    fMemoCtxRef.current[stateKey] = { schedule, date }
+    clearTimeout(fMemoTimersRef.current[stateKey])
+    fMemoTimersRef.current[stateKey] = setTimeout(() => { delete fMemoTimersRef.current[stateKey]; void syncFixedMeetingMemo(stateKey) }, 1500)
+  }
+
+  // 홈을 떠나거나 탭이 가려질 때 기다리던 저장을 바로 실행
+  useEffect(() => {
+    function flushAll() {
+      for (const k of Object.keys(fMemoTimersRef.current)) {
+        clearTimeout(fMemoTimersRef.current[k]); delete fMemoTimersRef.current[k]
+        void syncFixedMeetingMemo(k)
+      }
+    }
+    function onVisibility() { if (document.visibilityState === 'hidden') flushAll() }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => { document.removeEventListener('visibilitychange', onVisibility); flushAll() }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Ctrl+Enter: 남은 입력을 저장하고 이 사전 메모를 목록에 올린 뒤 칸을 비운다.
+  async function saveFixedMeetingMemo(schedule: MeetingSchedule, date: string = today, stateKey: string = schedule.id) {
+    if (!(fMemoTextsRef.current[stateKey] ?? '').trim()) return
+    fMemoCtxRef.current[stateKey] = { schedule, date }
+    clearTimeout(fMemoTimersRef.current[stateKey]); delete fMemoTimersRef.current[stateKey]
+    const ok = await syncFixedMeetingMemo(stateKey)
+    const st = fMemoRowRef.current[stateKey]
+    if (!ok || !st?.row || !st.meetingId) return
+    const row = st.row, meetingId = st.meetingId
+    setNotesByMeeting(prev => {
+      const g = prev[meetingId] ?? { regular: [], prep: [] }
+      return { ...prev, [meetingId]: { ...g, prep: [...g.prep.filter(n => n.id !== row.id), row] } }
+    })
+    st.noteId = null; st.row = null
     setFMemoTexts(p => ({ ...p, [stateKey]: '' }))
-    setFMemoSaving(p => ({ ...p, [stateKey]: false }))
-    setFMemoSaved(p => ({ ...p, [stateKey]: true }))
-    setTimeout(() => setFMemoSaved(p => ({ ...p, [stateKey]: false })), 2500)
+    fMemoTextsRef.current = { ...fMemoTextsRef.current, [stateKey]: '' }
   }
 
   // 고정회의(반복일정) 클릭 → 그날의 회의록으로 이동. 없으면 새로 만들어서 이동.
@@ -1404,7 +1483,8 @@ export default function HomePage() {
   // 홈에 없는 섹션(감사·식사·일반 등)은 기존 content에서 그대로 보존한다.
   async function saveInlineJournal() {
     if (!jEdits || jSaving) return
-    const content = serializeSections({ ...parseSections(todayJournal?.content ?? ''), ...jEdits })
+    const edits = jEdits
+    const content = serializeSections({ ...parseSections(todayJournal?.content ?? ''), ...edits })
     if (!content.trim()) return
     setJSaving(true); setJMsg('')
     const payload = {
@@ -1420,10 +1500,28 @@ export default function HomePage() {
     setJSaving(false)
     if (error || !data) { setJMsg(`저장 실패: ${error?.message ?? ''}`); return }
     setTodayJournal(data as DailyJournal)
-    setJEdits(null)
-    setJMsg('저장됨 ✓')
-    setTimeout(() => setJMsg(''), 2000)
+    // 저장하는 사이 더 입력했으면 그 입력은 남겨 둔다(다음 자동저장이 처리)
+    setJEdits(cur => (cur === edits ? null : cur))
+    setJMsg(`저장됨 · ${new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}`)
   }
+
+  // 홈 회고 칸 자동저장(2026-12-02) — 입력이 멈추고 1.5초 뒤 저장, 실패하면 5초 뒤 재시도.
+  // 화면을 떠나거나 탭이 가려질 때는 바로 저장한다.
+  const saveInlineJournalRef = useRef(saveInlineJournal)
+  saveInlineJournalRef.current = saveInlineJournal
+  useEffect(() => {
+    if (!jEdits || jSaving) return
+    const t = setTimeout(() => { void saveInlineJournalRef.current() }, jMsg.startsWith('저장 실패') ? 5000 : 1500)
+    return () => clearTimeout(t)
+  }, [jEdits, jSaving, jMsg])
+  useEffect(() => {
+    function onVisibility() { if (document.visibilityState === 'hidden') void saveInlineJournalRef.current() }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      void saveInlineJournalRef.current()
+    }
+  }, [])
 
   function handleRemoveScheduleItem(id: string) {
     setScheduleItems(p => p.filter(s => s.id !== id))
@@ -1601,12 +1699,12 @@ export default function HomePage() {
                 <p key={ni} style={{ fontSize: 11.5, color: TEXT3, lineHeight: 1.6 }}>· {n.content}</p>
               ))}
               <textarea autoFocus value={text} rows={2}
-                onChange={e => setFMemoTexts(p => ({ ...p, [k]: e.target.value }))}
+                onChange={e => changeFixedMeetingMemo(s, item.date, k, e.target.value)}
                 onKeyDown={e => {
                   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); saveFixedMeetingMemo(s, item.date, k) }
                   if (e.key === 'Escape') setFMemoOpen(p => ({ ...p, [k]: false }))
                 }}
-                placeholder="회의 안건 메모 (Ctrl+Enter 저장)"
+                placeholder="회의 안건 메모 (자동 저장 · Ctrl+Enter 마무리)"
                 style={{ width: '100%', marginTop: 4, background: 'rgba(var(--ink-rgb),0.03)', border: `1px solid ${DIVIDER}`, borderRadius: 6, padding: '5px 8px', fontSize: 12, color: TEXT1, resize: 'none', outline: 'none', lineHeight: 1.5, fontFamily: 'inherit' }} />
             </div>
           )}
@@ -2199,12 +2297,8 @@ export default function HomePage() {
             </Link>
             <div style={{ position: 'relative', gridRow: 4, gridColumn: 3, display: 'flex', alignItems: 'center', gap: 10, paddingTop: vs(8) }}>
               <span style={{ fontSize: 12, color: jMsg.startsWith('저장 실패') ? '#C86868' : jMsg ? '#38BE98' : TEXT3, flex: 1 }}>
-                {jMsg || (jEdits ? '수정됨 · Ctrl+Enter 저장' : 'Ctrl+Enter 저장')}
+                {jSaving ? '저장 중…' : jMsg.startsWith('저장 실패') ? '저장 실패 — 다시 시도 중' : jEdits ? '입력 중…' : (jMsg || '자동 저장')}
               </span>
-              <button type="button" onClick={saveInlineJournal} disabled={!jEdits || jSaving}
-                style={{ fontSize: 12, fontWeight: 500, padding: '2px 10px', borderRadius: 6, border: `1px solid ${jEdits ? 'rgba(var(--accent-tint-rgb),0.35)' : 'rgba(var(--ink-rgb),0.10)'}`, background: jEdits ? 'rgba(var(--accent-tint-rgb),0.12)' : 'transparent', color: jEdits ? 'var(--accent-tint-text)' : TEXT3, cursor: jEdits ? 'pointer' : 'default' }}>
-                {jSaving ? '저장 중…' : '저장'}
-              </button>
             </div>
           </section>
           </div>

@@ -459,8 +459,8 @@ export function JournalFullscreenEditor({ selectedDate, current, yesterday, meet
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') onClose()
-      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') doSave()
+      if (e.key === 'Escape') void finishAndClose()
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') void finishAndClose()
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
@@ -471,27 +471,79 @@ export function JournalFullscreenEditor({ selectedDate, current, yesterday, meet
     if (showMeetingPicker) setTimeout(() => meetingSearchRef.current?.focus(), 30)
   }, [showMeetingPicker])
 
-  async function doSave() {
-    if (!draft.trim()) return
-    setSaving(true)
-    setSaveError('')
-    const payload = {
-      content: draft.trim(),
-      linked_task_ids: current?.linked_task_ids ?? [],
-      linked_meeting_ids: linkedMeetingIds,
-      tags,
-      updated_at: new Date().toISOString(),
+  // 자동저장(2026-12-02): 입력이 멈추고 1.5초 뒤 daily_journals에 저장(첫 저장은 INSERT,
+  // 이후 같은 행 UPDATE). 닫기(×·ESC·바깥 클릭)·완료(Ctrl+Enter)는 남은 입력을 저장한 뒤 닫는다.
+  // 본문이 비어 있으면 저장하지 않는다(기존 규칙 유지). 저장은 한 번에 하나씩 순서대로(chain).
+  const rowRef = useRef<DailyJournal | null>(current)
+  const latestRef = useRef({ draft, linkedMeetingIds, tags })
+  latestRef.current = { draft, linkedMeetingIds, tags }
+  const chainRef = useRef<Promise<boolean>>(Promise.resolve(true))
+  const dirtyRef = useRef(false)
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const firstRunRef = useRef(true)
+  const [savedAt, setSavedAt] = useState<string | null>(null)
+
+  function doSave(): Promise<boolean> {
+    const run = async (): Promise<boolean> => {
+      const { draft: d, linkedMeetingIds: lm, tags: tg } = latestRef.current
+      if (!d.trim()) { dirtyRef.current = false; return true }
+      dirtyRef.current = false
+      setSaving(true)
+      setSaveError('')
+      const payload = {
+        content: d.trim(),
+        linked_task_ids: rowRef.current?.linked_task_ids ?? [],
+        linked_meeting_ids: lm,
+        tags: tg,
+        updated_at: new Date().toISOString(),
+      }
+      const { data, error } = rowRef.current
+        ? await supabaseClient.from('daily_journals').update(payload).eq('id', rowRef.current.id).select('*').single()
+        : await supabaseClient.from('daily_journals').insert({ date: selectedDate, ...payload }).select('*').single()
+      setSaving(false)
+      if (error || !data) {
+        dirtyRef.current = true
+        setSaveError(`저장 실패 — 다시 시도 중${error?.message ? ` (${error.message})` : ''}`)
+        if (timerRef.current) clearTimeout(timerRef.current)
+        timerRef.current = setTimeout(() => { timerRef.current = null; void doSave() }, 5000)
+        return false
+      }
+      rowRef.current = data as DailyJournal
+      try { localStorage.removeItem(JOURNAL_DRAFT_KEY) } catch {}
+      setSavedAt(new Date().toISOString())
+      return true
     }
-    if (current) {
-      const { data, error } = await supabaseClient.from('daily_journals').update(payload).eq('id', current.id).select('*').single()
-      if (error) { setSaveError(error.message); setSaving(false); return }
-      if (data) { try { localStorage.removeItem(JOURNAL_DRAFT_KEY) } catch {}; onSaved(data as DailyJournal) }
-    } else {
-      const { data, error } = await supabaseClient.from('daily_journals').insert({ date: selectedDate, ...payload }).select('*').single()
-      if (error) { setSaveError(error.message); setSaving(false); return }
-      if (data) { try { localStorage.removeItem(JOURNAL_DRAFT_KEY) } catch {}; onSaved(data as DailyJournal) }
+    chainRef.current = chainRef.current.then(run, run)
+    return chainRef.current
+  }
+
+  useEffect(() => {
+    if (firstRunRef.current) { firstRunRef.current = false; return }
+    dirtyRef.current = true
+    if (timerRef.current) clearTimeout(timerRef.current)
+    timerRef.current = setTimeout(() => { timerRef.current = null; void doSave() }, 1500)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, linkedMeetingIds, tags])
+
+  // 편집기가 닫히거나(언마운트) 탭이 가려질 때 기다리던 저장을 바로 실행
+  useEffect(() => {
+    function flushNow() {
+      if (!dirtyRef.current) return
+      if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null }
+      void doSave()
     }
-    setSaving(false)
+    function onVisibility() { if (document.visibilityState === 'hidden') flushNow() }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => { document.removeEventListener('visibilitychange', onVisibility); flushNow() }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  async function finishAndClose() {
+    if (timerRef.current) { clearTimeout(timerRef.current); timerRef.current = null }
+    const ok = dirtyRef.current ? await doSave() : await chainRef.current
+    if (!ok) return
+    if (rowRef.current) onSaved(rowRef.current)
+    else onClose()
   }
 
   function addTag() {
@@ -528,7 +580,7 @@ export function JournalFullscreenEditor({ selectedDate, current, yesterday, meet
   return (
     <>
       {/* 배경 오버레이 */}
-      <div className="fixed inset-0 bg-black/60 z-[85]" onClick={onClose} />
+      <div className="fixed inset-0 bg-black/60 z-[85]" onClick={() => void finishAndClose()} />
 
       {/* 풀스크린 카드 */}
       <div className="fixed inset-0 md:inset-10 rounded-none md:rounded-2xl shadow-2xl z-[86] flex flex-col overflow-hidden"
@@ -537,16 +589,18 @@ export function JournalFullscreenEditor({ selectedDate, current, yesterday, meet
         {/* 헤더 */}
         <div className="flex items-center gap-2 px-4 py-3 flex-shrink-0" style={{ borderBottom: `1px solid ${D.border}` }}>
           <span className="text-sm font-semibold flex-1 min-w-0 truncate" style={{ color: D.t1 }}>🪴 {dateLabel} 회고</span>
-          <span className="text-[10px] hidden md:block whitespace-nowrap" style={{ color: D.t3 }}>ESC 닫기 · Ctrl+Enter 저장</span>
+          <span className="text-[10px] hidden md:block whitespace-nowrap" style={{ color: saveError ? '#C86868' : D.t3 }}>
+            {saving ? '저장 중…' : saveError ? '저장 실패 — 다시 시도 중' : savedAt ? `저장됨 · ${new Date(savedAt).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}` : '자동 저장 · ESC 닫기'}
+          </span>
           <button
-            onClick={doSave}
-            disabled={!draft.trim() || saving}
+            onClick={() => void finishAndClose()}
+            disabled={saving}
             className="flex-shrink-0 text-xs px-3 py-1.5 rounded-lg disabled:opacity-40 transition-colors"
             style={{ background: 'rgba(var(--accent-soft-rgb),0.15)', color: 'var(--accent-text)', border: '1px solid rgba(var(--accent-soft-rgb),0.3)' }}
           >
-            {saving ? '저장 중…' : '저장'}
+            완료
           </button>
-          <button onClick={onClose} className="flex-shrink-0 text-xl leading-none px-1 transition-colors"
+          <button onClick={() => void finishAndClose()} className="flex-shrink-0 text-xl leading-none px-1 transition-colors"
             style={{ color: D.t3 }}
             onMouseEnter={e => (e.currentTarget.style.color = D.t1)}
             onMouseLeave={e => (e.currentTarget.style.color = D.t3)}>×</button>
