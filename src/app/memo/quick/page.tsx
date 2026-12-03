@@ -135,6 +135,25 @@ export default function QuickMemoPage() {
   const qidRef    = useRef('')     // 이 창이 쓰는 draft 슬롯 id — orphan 선택 대기 중엔 빈 문자열
   const supabase  = createClient()
   const [theme]   = useTheme()
+  // 핸드폰: 100vh는 주소창·키보드에 가려져 아래(본문 끝·저장 버튼)가 잘림 — 실제 보이는 높이에 맞춘다
+  const [viewH, setViewH] = useState<number | null>(null)
+  useEffect(() => {
+    const vv = window.visualViewport
+    if (!vv) return
+    const update = () => setViewH(Math.round(vv.height))
+    update()
+    vv.addEventListener('resize', update)
+    // 바깥 배경을 메모 창과 같은 색으로 — 노치·홈바 영역에 다른 색 띠가 비치지 않게
+    const prevBg = document.body.style.background
+    document.body.style.background = 'var(--surface-primary)'
+    return () => { vv.removeEventListener('resize', update); document.body.style.background = prevBg }
+  }, [])
+  const frameStyle = {
+    height: viewH ? `${viewH}px` : '100dvh',
+    background: 'var(--surface-primary)', colorScheme: theme, boxSizing: 'border-box' as const,
+    paddingTop: 'calc(1.25rem + env(safe-area-inset-top))',
+    paddingBottom: 'calc(1.25rem + env(safe-area-inset-bottom))',
+  }
 
   // devPilotClient.ts의 설계 계약상 dev-pilot은 autosave_drafts/content_versions만
   // 격리하기 위한 것 — agenda_groups/agenda_items/agenda_sub_tasks/meetings/
@@ -535,7 +554,7 @@ export default function QuickMemoPage() {
 
   // 정리 안 된 draft가 2개 이상 남아있으면 — 어느 걸 이 창에서 이어쓸지 먼저 고르게 함
   return orphans.length > 0 ? (
-    <div className="h-screen flex flex-col p-5" style={{ background: 'var(--surface-primary)', colorScheme: theme, boxSizing: 'border-box' }}>
+    <div className="flex flex-col px-5" style={frameStyle}>
       <div className="flex items-center justify-between mb-3">
         <h3 className="font-semibold text-[var(--text-primary)] text-sm tracking-wide">복구 가능한 메모 {orphans.length}개</h3>
         <button onClick={() => window.close()}
@@ -569,10 +588,10 @@ export default function QuickMemoPage() {
       </button>
     </div>
   ) : (
-    <div className="h-screen flex flex-col p-5 relative" style={{ background: 'var(--surface-primary)', colorScheme: theme, boxSizing: 'border-box' }}>
+    <div className="flex flex-col px-5 relative" style={frameStyle}>
       {/* 최근 저장 기록 — 성공 저장 후에도 3일간 남아있는 보관함. "저장됐다는데 안 보인다" 복구용 */}
       {showArchive && (
-        <div className="absolute inset-0 z-20 flex flex-col p-5" style={{ background: 'var(--surface-primary)' }}>
+        <div className="absolute inset-0 z-20 flex flex-col px-5" style={{ background: 'var(--surface-primary)', paddingTop: frameStyle.paddingTop, paddingBottom: frameStyle.paddingBottom }}>
           <div className="flex items-center justify-between mb-3">
             <h3 className="font-semibold text-[var(--text-primary)] text-sm tracking-wide">최근 저장 기록</h3>
             <button onClick={() => setShowArchive(false)}
@@ -605,9 +624,9 @@ export default function QuickMemoPage() {
       )}
 
       {/* 헤더 */}
-      <div className="flex items-center justify-between mb-4">
-        <div className="flex items-center gap-2">
-          <h3 className="font-semibold text-[var(--text-primary)] text-sm tracking-wide">빠른 메모</h3>
+      <div className="flex items-center justify-between gap-2 mb-4">
+        <div className="flex items-center gap-2 min-w-0">
+          <h3 className="font-semibold text-[var(--text-primary)] text-sm tracking-wide whitespace-nowrap">빠른 메모</h3>
           {!isHolderState && (
             <span className="text-[10px] px-2 py-0.5 rounded-full"
               style={{ background: 'rgba(var(--ink-rgb),0.06)', color: 'var(--text-muted)', border: '1px solid rgba(var(--ink-rgb),0.08)' }}>
@@ -622,14 +641,14 @@ export default function QuickMemoPage() {
             </span>
           )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-shrink-0">
           <AutosaveStatusBadge autosave={autosave} />
-          {autoSaved && <span className="text-[10px] text-[var(--text-muted)]">임시저장됨</span>}
+          {autoSaved && <span className="text-[10px] text-[var(--text-muted)] whitespace-nowrap">임시저장됨</span>}
           <button onClick={openArchive}
-            className="text-[10px] px-2 py-1 rounded-lg transition-colors"
+            className="text-[10px] px-2 py-1 rounded-lg transition-colors whitespace-nowrap"
             style={{ color: 'var(--text-muted)', background: 'rgba(var(--ink-rgb),0.04)', border: '1px solid rgba(var(--ink-rgb),0.08)' }}
             title="저장 성공 후에도 3일간 남아있는 최근 저장 기록">
-            최근 저장 기록
+            <span className="hidden min-[420px]:inline">최근 저장 기록</span><span className="min-[420px]:hidden">기록</span>
           </button>
           <button onClick={() => window.close()}
             className="text-[var(--text-muted)] hover:text-[var(--text-primary)] text-lg leading-none transition-colors w-6 h-6 flex items-center justify-center rounded hover:bg-[rgba(var(--ink-rgb),0.08)]">
@@ -675,7 +694,7 @@ export default function QuickMemoPage() {
       )}
 
       {/* 태그 */}
-      <div className="flex gap-1.5 mb-3">
+      <div className="flex flex-wrap gap-1.5 mb-3">
         {TAGS.map(t => (
           <button key={t}
             onClick={() => {
@@ -849,10 +868,10 @@ export default function QuickMemoPage() {
 
       {/* 푸터 */}
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="hidden min-[420px]:flex items-center gap-2 min-w-0">
           <span className="text-[10px] text-[rgba(var(--text-rgb),0.35)] whitespace-nowrap">ESC · Ctrl+Enter</span>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center justify-end gap-2 flex-1 min-w-0">
           {/* 슬랙 복사 */}
           <button
             onClick={handleCopyForSlack}
@@ -919,6 +938,6 @@ function AutosaveStatusBadge({ autosave }: { autosave: ReturnType<typeof useAuto
   }
   const cur = map[status] ?? map.idle
   if (!cur.text) return null
-  return <span className="text-[10px]" style={{ color: cur.color }}>{cur.text}</span>
+  return <span className="text-[10px] whitespace-nowrap" style={{ color: cur.color }}>{cur.text}</span>
 }
 
