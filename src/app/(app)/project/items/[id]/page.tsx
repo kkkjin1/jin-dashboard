@@ -586,7 +586,7 @@ export default function AgendaItemDetailPage() {
 
         {/* ── B: 기획 기록 + 실행 task (A와 같은 카드) ── */}
         <div className={`flex flex-col gap-6 ${splitView ? 'lg:flex-1 lg:min-w-0 lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto scrollbar-hide' : ''}`}>
-        <div className="surface-card rounded-2xl overflow-hidden flex flex-col">
+        <div className="surface-card rounded-2xl overflow-hidden flex flex-col flex-shrink-0">{/* 스크롤 열 안에서 줄어들어 아래 박스가 잘리지 않게 */}
           {/* 기획 기록 */}
           <div className="flex items-center gap-2 px-4 py-2.5 border-b border-[rgba(var(--ink-rgb),0.07)]" style={{ background: AGENDA_BAND_BG }}>
             <span className="flex items-center gap-2 text-[16px] font-semibold text-[rgba(var(--text-rgb),0.9)]">
