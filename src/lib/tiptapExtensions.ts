@@ -952,6 +952,44 @@ export const ReselectInsideSelection = Extension.create({
   },
 })
 
+// ── "> " 토글 — 모든 편집기 공통(예전엔 enableToggle 화면만이라 나머지 화면에선 인용구가 생겼다) ──
+const GtToggleRule = Extension.create({
+  name: 'gtToggleRule',
+  priority: 1000,
+  addInputRules() {
+    const { schema } = this.editor
+    if (!schema.nodes.details) return []
+    return [
+      new InputRule({
+        find: /^>\s$/,
+        handler: ({ state, range }) => {
+          const { tr } = state
+          const $from = tr.doc.resolve(range.from)
+          // 제목(H1~H3) 줄도 토글로 — 제목 글자가 토글 제목이 된다
+          if ($from.parent.type !== schema.nodes.paragraph && $from.parent.type !== schema.nodes.heading) return null
+          const container = $from.node(-1)
+          const index = $from.index(-1)
+          if (!container.canReplaceWith(index, index + 1, schema.nodes.details)) return null
+
+          tr.delete(range.from, range.to)
+          const start = $from.before()
+          const para = tr.doc.nodeAt(start)
+          if (!para) return null
+          // summary는 text*만 허용 — 줄의 기존 텍스트(마크 포함)만 제목으로 옮긴다
+          const texts: PMNode[] = []
+          para.forEach(child => { if (child.isText) texts.push(child) })
+          const details = schema.nodes.details.create({ open: true }, [
+            schema.nodes.detailsSummary.create(null, texts),
+            schema.nodes.detailsContent.create(null, schema.nodes.paragraph.create()),
+          ])
+          tr.replaceWith(start, start + para.nodeSize, details)
+          tr.setSelection(TextSelection.create(tr.doc, start + 2))
+        },
+      }),
+    ]
+  },
+})
+
 // "> "는 토글 전용(2026-12-03 제보: 토글 대신 Alt+3과 같은 세로선이 생김) — 토글을 만들 수 없는 줄(제목 줄 등)에서
 // StarterKit 인용구의 "> " 규칙이 대신 걸려 인용구가 됐다. 인용구는 '" '(토글 입력 화면)·예전 문서로만 만든다.
 const QuoteNoGtRule = Blockquote.extend({ addInputRules() { return [] } })
@@ -978,6 +1016,7 @@ export const BASE_TIPTAP_EXTENSIONS = [
   EnterClearsPen,
   StrikeShortcut,
   ReselectInsideSelection,
+  GtToggleRule,
 ]
 
 // ── Ctrl+Enter 토글 열기/닫기 ─────────────────────────────────────────────────
@@ -1140,32 +1179,6 @@ export const ToggleInputRules = Extension.create({
   addInputRules() {
     const { schema } = this.editor
     return [
-      new InputRule({
-        find: /^>\s$/,
-        handler: ({ state, range }) => {
-          const { tr } = state
-          const $from = tr.doc.resolve(range.from)
-          // 제목(H1~H3) 줄도 토글로 — 제목 글자가 토글 제목이 된다
-          if ($from.parent.type !== schema.nodes.paragraph && $from.parent.type !== schema.nodes.heading) return null
-          const container = $from.node(-1)
-          const index = $from.index(-1)
-          if (!container.canReplaceWith(index, index + 1, schema.nodes.details)) return null
-
-          tr.delete(range.from, range.to)
-          const start = $from.before()
-          const para = tr.doc.nodeAt(start)
-          if (!para) return null
-          // summary는 text*만 허용 — 줄의 기존 텍스트(마크 포함)만 제목으로 옮긴다
-          const texts: PMNode[] = []
-          para.forEach(child => { if (child.isText) texts.push(child) })
-          const details = schema.nodes.details.create({ open: true }, [
-            schema.nodes.detailsSummary.create(null, texts),
-            schema.nodes.detailsContent.create(null, schema.nodes.paragraph.create()),
-          ])
-          tr.replaceWith(start, start + para.nodeSize, details)
-          tr.setSelection(TextSelection.create(tr.doc, start + 2))
-        },
-      }),
       wrappingInputRule({ find: /^\s*"\s$/, type: schema.nodes.blockquote }),
     ]
   },
