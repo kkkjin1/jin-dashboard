@@ -10,6 +10,7 @@ import { canJoin } from '@tiptap/pm/transform'
 import StarterKit from '@tiptap/starter-kit'
 import Italic from '@tiptap/extension-italic'
 import HorizontalRule from '@tiptap/extension-horizontal-rule'
+import Blockquote from '@tiptap/extension-blockquote'
 import OrderedList from '@tiptap/extension-ordered-list'
 import { Color, TextStyle } from '@tiptap/extension-text-style'
 import Highlight from '@tiptap/extension-highlight'
@@ -951,8 +952,13 @@ export const ReselectInsideSelection = Extension.create({
   },
 })
 
+// "> "는 토글 전용(2026-12-03 제보: 토글 대신 Alt+3과 같은 세로선이 생김) — 토글을 만들 수 없는 줄(제목 줄 등)에서
+// StarterKit 인용구의 "> " 규칙이 대신 걸려 인용구가 됐다. 인용구는 '" '(토글 입력 화면)·예전 문서로만 만든다.
+const QuoteNoGtRule = Blockquote.extend({ addInputRules() { return [] } })
+
 export const BASE_TIPTAP_EXTENSIONS = [
-  StarterKit.configure({ orderedList: false, italic: false, horizontalRule: false }),  // StarterKit v3에 Underline 포함
+  StarterKit.configure({ orderedList: false, italic: false, horizontalRule: false, blockquote: false }),
+  QuoteNoGtRule,  // StarterKit v3에 Underline 포함
   MovableHorizontalRule,
   ItalicNoMarkdown,
   CustomOrderedList,
@@ -1139,7 +1145,8 @@ export const ToggleInputRules = Extension.create({
         handler: ({ state, range }) => {
           const { tr } = state
           const $from = tr.doc.resolve(range.from)
-          if ($from.parent.type !== schema.nodes.paragraph) return null
+          // 제목(H1~H3) 줄도 토글로 — 제목 글자가 토글 제목이 된다
+          if ($from.parent.type !== schema.nodes.paragraph && $from.parent.type !== schema.nodes.heading) return null
           const container = $from.node(-1)
           const index = $from.index(-1)
           if (!container.canReplaceWith(index, index + 1, schema.nodes.details)) return null
