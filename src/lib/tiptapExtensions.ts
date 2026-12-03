@@ -922,6 +922,35 @@ const ItalicNoMarkdown = Italic.extend({
   addPasteRules() { return [] },
 })
 
+// ── 고른 글 안을 다시 끌면 새로 고르기 (2026-12-03 제보) ─────────────────────────────
+// 세 줄을 잡아 Alt+1로 파랑을 준 뒤 3번째 줄만 다시 끌어 잡으면, 브라우저는 "이미 고른 글 끌어 옮기기"로
+// 처리해 선택이 세 줄 그대로 남았다 → 이어서 누른 Alt+1이 세 줄 전부에 적용돼 위 두 줄 파랑까지 풀렸다.
+// 고른 범위 안을 왼쪽 버튼으로 한 번 누르면(Shift·더블/세 번 클릭·그림·가로줄 손잡이 제외) 먼저 그 자리로
+// 커서를 옮겨, 브라우저가 끌어 옮기기 대신 그 자리부터 새로 고르게 한다. (고른 글을 끌어 옮기는 기능은 빠짐)
+export const ReselectInsideSelection = Extension.create({
+  name: 'reselectInsideSelection',
+  addProseMirrorPlugins() {
+    return [new Plugin({
+      key: new PluginKey('reselectInsideSelection'),
+      props: {
+        handleDOMEvents: {
+          mousedown(view, e) {
+            if (e.button !== 0 || e.detail > 1 || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return false
+            const sel = view.state.selection
+            if (!(sel instanceof TextSelection) || sel.empty) return false
+            const target = e.target as HTMLElement | null
+            if (target?.closest?.('[contenteditable="false"], img, .hr-block')) return false
+            const hit = view.posAtCoords({ left: e.clientX, top: e.clientY })
+            if (!hit || hit.pos <= sel.from || hit.pos >= sel.to) return false
+            view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, hit.pos)))
+            return false // 기본 동작(그 자리부터 끌어 고르기)은 그대로
+          },
+        },
+      },
+    })]
+  },
+})
+
 export const BASE_TIPTAP_EXTENSIONS = [
   StarterKit.configure({ orderedList: false, italic: false, horizontalRule: false }),  // StarterKit v3에 Underline 포함
   MovableHorizontalRule,
@@ -942,6 +971,7 @@ export const BASE_TIPTAP_EXTENSIONS = [
   QuoteLineAttribute,
   EnterClearsPen,
   StrikeShortcut,
+  ReselectInsideSelection,
 ]
 
 // ── Ctrl+Enter 토글 열기/닫기 ─────────────────────────────────────────────────

@@ -649,6 +649,14 @@ details.details[open] > summary::before { transform: rotate(90deg); }
 [data-type="detailsContent"] > ol > li::before { content: counter(notecnt) "."; position: absolute; left: -1.4rem; width: 1.2rem; text-align: right; white-space: nowrap; }
 [data-type="detailsContent"] > ul { padding-left: 1.2rem; }
 [data-type="detailsContent"] > ul > li::before { content: "•"; position: absolute; left: -1.2rem; width: 1rem; text-align: center; font-size: 1.5em; line-height: 1.13; top: 0; }
+/* 인용구(줄 맨 앞 '" ', 예전 Alt+3) 안의 목록도 같은 이유로 번호·불릿이 안 보였다 — "1. "을 치면 목록은 생기는데 번호가 없어
+   "1.이 사라진다"로 보였다(2026-12-03 제보). 토글과 같은 규칙을 편집기·읽기 화면의 인용구에도 적용 */
+:is(.tiptap-input, .tiptap-input-dark, .note-html, .note-html-dark) blockquote > ol { padding-left: 1.4rem; counter-reset: notecnt var(--ol-start, 0); }
+:is(.tiptap-input, .tiptap-input-dark, .note-html, .note-html-dark) blockquote > ol > li { counter-increment: notecnt; --qoff: 1.4rem; }
+:is(.tiptap-input, .tiptap-input-dark, .note-html, .note-html-dark) blockquote > ol > li::before { content: counter(notecnt) "."; position: absolute; left: -1.4rem; width: 1.2rem; text-align: right; white-space: nowrap; }
+:is(.tiptap-input, .tiptap-input-dark, .note-html, .note-html-dark) blockquote > ul { padding-left: 1.2rem; }
+:is(.tiptap-input, .tiptap-input-dark, .note-html, .note-html-dark) blockquote > ul > li { --qoff: 1.2rem; }
+:is(.tiptap-input, .tiptap-input-dark, .note-html, .note-html-dark) blockquote > ul > li::before { content: "•"; position: absolute; left: -1.2rem; width: 1rem; text-align: center; font-size: 1.5em; line-height: 1.13; top: 0; }
 
 /* ── HTML 읽기모드 전용 (MarkdownContent, 에디터와 다른 부분 — 병합하지 않음) ──
    li > p의 min-height: 에디터에서는 빈 <p></p>를 브라우저가 자동으로 <br>을 넣어 채워주지만,
