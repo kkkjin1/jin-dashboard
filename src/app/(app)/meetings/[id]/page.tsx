@@ -382,7 +382,7 @@ export default function MeetingDetailPage() {
   const titleRef = useRef<HTMLInputElement>(null)
 
   // Track B-5: 새 노트 작성 컴포즈 박스의 autosave entityId(create-flow 임시 id) —
-  // 탭별 격리 목적으로 sessionStorage에 회의별로 보관(MeetingNotesNew.tsx의
+  // 회의별로 localStorage에 보관(탭을 닫았다 다시 열어도 이어 쓰기, 2026-12-07)(MeetingNotesNew.tsx의
   // QID_STORAGE_KEY와 동일 원리). 2026-12-02부터 이 qid가 그대로 meeting_notes.id가 된다(자동저장).
   const [newNoteQid, setNewNoteQid] = useState('')
   const [legacyMigrationPending, setLegacyMigrationPending] = useState(false)
@@ -411,11 +411,9 @@ export default function MeetingDetailPage() {
   useEffect(() => {
     const key = `meeting_note_new_qid_${id}`
     let qid = ''
-    try { qid = sessionStorage.getItem(key) ?? '' } catch {}
-    if (!qid) {
-      qid = crypto.randomUUID()
-      try { sessionStorage.setItem(key, qid) } catch {}
-    }
+    try { qid = localStorage.getItem(key) ?? sessionStorage.getItem(key) ?? '' } catch {} // 예전엔 탭별(sessionStorage)이었음 — 열린 탭 값 이어받기
+    if (!qid) qid = crypto.randomUUID()
+    try { localStorage.setItem(key, qid) } catch {}
 
     let legacyContent = ''
     let legacyTitle = ''
@@ -507,7 +505,7 @@ export default function MeetingDetailPage() {
   function applyOrphanDraft() {
     if (!orphanDraft) return
     const d = orphanDraft
-    try { sessionStorage.setItem(`meeting_note_new_qid_${id}`, d.qid) } catch {}
+    try { localStorage.setItem(`meeting_note_new_qid_${id}`, d.qid) } catch {}
     composeRowExistsRef.current = false
     composeRowRef.current = null
     legacyMigrationDoneRef.current = true
@@ -870,7 +868,7 @@ export default function MeetingDetailPage() {
     try { await newNoteAutosave.flush({ source: 'final' }) } catch {}
     clearAutosaveBuffer('meeting_note', savedQid, 'draft')
     const freshQid = crypto.randomUUID()
-    try { sessionStorage.setItem(`meeting_note_new_qid_${id}`, freshQid) } catch {}
+    try { localStorage.setItem(`meeting_note_new_qid_${id}`, freshQid) } catch {}
     legacyMigrationDoneRef.current = true // 이미 legacy는 처리됐거나 애초에 없었음 — 새 qid에서 재실행 불필요
     composeRowExistsRef.current = false
     composeRowRef.current = null
