@@ -430,20 +430,29 @@ export default function MeetingDetailPage() {
     }
 
     legacyMigrationDoneRef.current = false
-    // 자동저장(2026-12-02)부터 qid가 곧 meeting_notes.id다. 같은 탭에서 다시 들어왔는데
-    // 그 qid로 이미 노트가 저장돼 있으면(쓰다가 나갔던 경우) 새 qid로 새 노트를 시작한다 —
-    // 저장된 노트는 오른쪽 목록에 이미 보인다.
+    // 자동저장(2026-12-02)부터 qid가 곧 meeting_notes.id다. 같은 탭에서 다시 들어왔는데(새로고침 등)
+    // 그 qid로 이미 노트가 저장돼 있으면 그 노트를 작성칸에 그대로 불러와 이어 쓴다.
+    // (예전엔 새 빈 노트로 바꿔서 "자동저장됐는데 새로고침하니 사라짐"처럼 보였다 — 2026-12-07)
+    // 새 노트는 "완료 · 새 노트"를 눌렀을 때만 시작한다.
     let cancelled = false
     ;(async () => {
-      const { data: existing } = await supabase.from('meeting_notes').select('id').eq('id', qid).maybeSingle()
+      const { data: existing } = await supabase.from('meeting_notes').select('*').eq('id', qid).maybeSingle()
       if (cancelled) return
       if (existing) {
-        clearAutosaveBuffer('meeting_note', qid, 'draft')
-        qid = crypto.randomUUID()
-        try { sessionStorage.setItem(key, qid) } catch {}
+        const row = existing as MeetingNoteRow
+        composeRowExistsRef.current = true
+        composeRowRef.current = row
+        legacyMigrationDoneRef.current = true // 이어 쓰는 노트를 옛 초안으로 덮지 않는다
+        composeLatestRef.current = { qid, title: row.title, content: row.content }
+        setNoteTitle(row.title || defaultNoteTitle())
+        setNoteInput(row.content)
+        setNewNoteKey(k => k + 1)
+        setComposeState('saved')
+        setComposeSavedAt(row.updated_at)
+      } else {
+        composeRowExistsRef.current = false
+        composeRowRef.current = null
       }
-      composeRowExistsRef.current = false
-      composeRowRef.current = null
       setNewNoteQid(qid)
     })()
     return () => { cancelled = true }
@@ -569,7 +578,10 @@ export default function MeetingDetailPage() {
     if (!newNoteQid) return
     const hasText = !!noteInput.replace(/<[^>]*>/g, '').trim()
     if (!hasText && !composeRowExistsRef.current) return // 아직 쓴 게 없음
+    const row = composeRowRef.current
+    if (row && row.id === newNoteQid && row.content === noteInput && (row.title === noteTitle || (!row.title.trim() && noteTitle === defaultNoteTitle()))) return // 불러온 그대로 — 저장할 것 없음
     composeDirtyRef.current = true
+    setComposeState('saving') // 입력 직후 "저장됨 · 시각"이 남아 저장된 것처럼 보이지 않게
     if (composeTimerRef.current) clearTimeout(composeTimerRef.current)
     composeTimerRef.current = setTimeout(() => { composeTimerRef.current = null; void syncCompose() }, 1000)
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1172,9 +1184,9 @@ export default function MeetingDetailPage() {
                                   {dateLabel} <span className="text-[9.5px] opacity-80">현재</span>
                                 </div>
                                 {/* 이 회의에서 저장한 노트 — 저장할 때마다 여기 쌓이고, 누르면 오른쪽에서 읽기·수정·삭제 */}
-                                {regularNotes.length === 0 ? (
+                                {regularNotes.every(n => n.id === newNoteQid) ? (
                                   <p className="pl-8 pr-1.5 py-0.5 text-[10px]" style={{ color: 'rgba(var(--text-rgb),0.3)' }}>저장된 노트 없음</p>
-                                ) : regularNotes.map(note => {
+                                ) : regularNotes.filter(note => note.id !== newNoteQid).map(note => {
                                   const sel = selectedNoteId === note.id
                                   return (
                                     <button key={note.id}
